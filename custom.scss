@@ -1,0 +1,68 @@
+/*-- scss:defaults --*/
+$mc-red: #DA291C;
+$mc-yellow: #FFC72C;
+$mc-dark: #27251F;
+$mc-blue: #2166AC;
+$mc-cream: #FFF4D6;
+
+$body-bg: #FFFFFF;
+$body-color: $mc-dark;
+$link-color: $mc-red;
+$presentation-heading-color: $mc-dark;
+$presentation-font-size-root: 32px;
+$font-family-sans-serif: "Helvetica Neue", Arial, sans-serif;
+$presentation-heading-font: "Helvetica Neue", Arial, sans-serif;
+$code-block-font-size: 0.55em;
+
+/*-- scss:rules --*/
+.reveal h2 {
+  font-size: 1.25em;
+  font-weight: 700;
+  border-bottom: 4px solid $mc-yellow;
+  padding-bottom: 0.15em;
+  margin-bottom: 0.6em;
+}
+
+.reveal .slide-number { color: $mc-dark; }
+
+// Callout box for the key number on a slide
+.reveal .takeaway {
+  background: $mc-cream;
+  border-radius: 6px;
+  padding: 0.45em 0.8em;
+  margin-top: 0.4em;
+  font-size: 0.8em;
+}
+
+
+.reveal .red  { color: $mc-red;  font-weight: 700; }
+.reveal .blue { color: $mc-blue; font-weight: 700; }
+
+.reveal .small-text { font-size: 0.7em; }
+
+.reveal table { font-size: 0.72em; }
+.reveal table th { border-bottom: 2px solid $mc-red; }
+
+.reveal pre code { max-height: 480px; }
+
+// The one identity behind the project
+.reveal .identity {
+  text-align: center;
+  font-size: 1.05em;
+  font-weight: 700;
+  margin: 0.5em 0;
+}
+
+// Slightly smaller body text for a slide that holds two topics
+.reveal section.tight > *:not(h2) { font-size: 0.8em; }
+
+// Three-column conclusions slide
+.reveal .conclusions { font-size: 0.64em; }
+.reveal .conclusions h3 {
+  font-size: 1.25em;
+  font-weight: 700;
+  color: $mc-red;
+  margin-bottom: 0.4em;
+}
+.reveal .conclusions li { margin-bottom: 0.5em; }
+.reveal .conclusions .column { padding-right: 1.4em; box-sizing: border-box; }

@@ -1,0 +1,407 @@
+---
+title: "STAT 440 Final Project: The Big Mac Index"
+subtitle: "2000–2026"
+author: "Lewis Chen"
+institute: "STAT 440: Statistical Data Management, Fall 2026"
+date: 2026-12-12
+date-format: "MMMM YYYY"
+format:
+  revealjs:
+    theme: [default, custom.scss]
+    slide-number: true
+    embed-resources: true
+    width: 1280
+    height: 720
+    margin: 0.06
+    code-overflow: wrap
+    footer: "STAT 440 Final Project: The Big Mac Index"
+execute:
+  echo: false
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    dev: "png"
+    dpi: 150
+    fig.width: 12
+    fig.height: 4.3
+    out.width: "100%"
+    fig.align: "center"
+---
+
+```{r setup}
+library(tidyverse)
+library(scales)
+library(ggrepel)
+
+# Same cleaned files the dashboard uses: local copy first, GitHub copy as a fallback
+repo_raw <- "https://raw.githubusercontent.com/lewislwchen/STAT-440-Big_mac_index_analysis/main/app/data/"
+read_data <- function(file) {
+  local <- file.path("app", "data", file)
+  if (file.exists(local)) read_csv(local, show_col_types = FALSE)
+  else read_csv(paste0(repo_raw, file), show_col_types = FALSE)
+}
+bigmac      <- read_data("bigmac_clean.csv")
+summary_tbl <- read_data("bigmac_country_summary.csv")
+
+mc_red  <- "#DA291C"
+mc_blue <- "#2166AC"
+mc_dark <- "#27251F"
+mc_grey <- "#9A9A9A"
+
+theme_set(
+  theme_minimal(base_size = 15, base_family = "sans") +
+    theme(panel.grid.minor = element_blank(),
+          plot.title = element_text(face = "bold"),
+          axis.title = element_text(colour = "#555555"))
+)
+
+dates       <- sort(unique(bigmac$date))
+latest_date <- max(dates)
+latest      <- bigmac %>% filter(date == latest_date)
+dashboard_url <- "https://connect.posit.cloud/lewis/content/01a252ea-25f6-6f40-cef9-fd2f89bd6de9"
+repo_url      <- "https://github.com/lewislwchen/STAT-440-Big_mac_index_analysis"
+```
+
+## Why a burger, and what we ask {.tight}
+
+**Why the topic matters:** inflation and exchange rates decide what people pay when they travel, study abroad, or buy imported goods.
+
+- A Big Mac is made the same way by the fast food chain McDonald's in 50+ countries, making it a small, comparable basket of local costs.
+- *The Economist* has tracked its price since 1986, asking **if a currency is too cheap or too expensive**.
+
+::: identity
+Dollar price = Local price ÷ Local currency per US dollar
+:::
+
+**Questions**
+
+1. **Burger inflation:** how much has the local price of a Big Mac risen in each country since 2000?
+2. **Valuation today:** which currencies look over- or undervalued against the US dollar, and does the base currency matter?
+3. **Purchasing power parity (PPP):** over 26 years, did exchange rates move to offset differences in inflation?
+
+## Source
+
+```{r size}
+n_rows <- nrow(bigmac); n_countries <- n_distinct(bigmac$iso_a3); n_releases <- length(dates)
+n_2000 <- sum(year(summary_tbl$first_date) == 2000)
+n_2018 <- sum(year(summary_tbl$first_date) == 2018)
+```
+
+- **The Economist, Big Mac Index** ([github.com/TheEconomist/big-mac-data](https://github.com/TheEconomist/big-mac-data)), released under the **MIT licence**.
+- File used: `big-mac-full-index.csv`, which includes the raw and the GDP-adjusted index against five base currencies (USD, EUR, GBP, JPY, CNY).
+- Prices were collected about once a year until 2011 and twice a year (January and July) since 2012.
+- **Size:** `r comma(n_rows)` rows, `r n_countries` countries and areas, `r n_releases` releases from 2000 to 2026.
+- **Coverage:** `r n_2000` countries are observed from the first release in 2000, and `r n_2018` countries enter in 2018.
+
+## Variables
+
+```{r japan-check}
+jp  <- latest %>% filter(iso_a3 == "JPN")
+jps <- summary_tbl %>% filter(iso_a3 == "JPN")
+```
+
+| Variable | Meaning | Example: Japan, July 2026 |
+|---|---|---|
+| `local_price` | Big Mac price in local currency | `r comma(jp$local_price)` yen |
+| `dollar_ex` | Local currency per US dollar | `r round(jp$dollar_ex)` |
+| `dollar_price` | Local price ÷ exchange rate | `r dollar(jp$dollar_price)` |
+| `USD_raw` | Dollar price ÷ US dollar price − 1 | `r sub("-", "−", round(100 * jp$USD_raw))`% |
+| `USD_adjusted` | Same comparison after controlling for GDP per person | `r sub("-", "−", round(100 * jp$USD_adjusted))`% |
+| `region`, `first_date`, `cagr_pct` | Added in the ETL step | `r jp$region`, `r year(jps$first_date)`, `r sprintf("%.1f", jps$cagr_pct)`% a year |
+
+## Limitations
+
+- **The measurement is about only one product.** The price of the Big Mac typically reflects the local wages, rent and beef prices. However, the price of the Big Mac does not reflect the entire price basket of a country.
+- **Uneven time of entry between countries.** 28 countries start in 2000 and another 12 countries enter in 2018. I use yearly growth instead of the growth since the first year as the metric to address this.
+- **EURO zone.** A single Euro currency cannot embody the true differences between the 21 euro-area countries.
+
+## Extract
+
+The raw file is read straight from *The Economist*'s GitHub repository, so anyone can rerun the pipeline.
+
+```{.r}
+library(tidyverse)
+library(jsonlite)
+
+url <- "https://raw.githubusercontent.com/TheEconomist/big-mac-data/master/output-data/big-mac-full-index.csv"
+bigmac_raw <- read_csv(url, show_col_types = FALSE)
+str(bigmac_raw)
+dim(bigmac_raw)          # rows x columns
+```
+
+## Transform: clean and label
+
+:::: {.columns}
+::: {.column width="62%"}
+```{.r}
+# Find ISO codes that have two spellings
+bigmac_raw %>% distinct(iso_a3, name) %>%
+  count(iso_a3) %>% filter(n > 1)
+
+# Region lookup table, one row per country
+regions <- tribble(~region, ~iso_a3,
+  "Asia",     c("CHN", "JPN", "KOR", ...),
+  "Europe",   c("CHE", "EUZ", "GBR", ...),
+  "Americas", c("USA", "BRA", "ARG", ...),
+  ...) %>% unnest(iso_a3)
+
+# Fix types and names, add the region
+bigmac <- bigmac_raw %>%
+  mutate(date = ymd(date), year = year(date),
+    name = if_else(iso_a3 == "ARE",
+                   "United Arab Emirates", name),
+    name = if_else(iso_a3 == "GBR",
+                   "United Kingdom", name)) %>%
+  left_join(regions, by = "iso_a3")
+
+# Stop if any country has no region
+stopifnot(!anyNA(bigmac$region))
+```
+:::
+::: {.column width="38%"}
+::: small-text
+1. **Names.** I found that the same country code appears under two names (the UAE), which would split one country into two lines on a chart.
+2. **Build regions from countries.** The raw file has no region, thus I used a lookup table that assigns each of the 56 countries to 1 of 5 regions. `unnest()` turns each list into one row per country.
+3. **Clean and convert dates.** I converted dates to real dates, added a `year` column, and joined the region on the country code.
+4. **Test.** `stopifnot()` makes the script fail if a new country appears without a region, so missing data cannot slip through silently.
+:::
+:::
+::::
+
+## Transform: new variables
+
+:::: {.columns}
+::: {.column width="62%"}
+```{.r}
+# Index each country to its first release
+bigmac <- bigmac %>%
+  arrange(iso_a3, date) %>%
+  group_by(iso_a3) %>%
+  mutate(local_price_index = local_price / first(local_price),
+         fx_index          = dollar_ex / first(dollar_ex)) %>%
+  ungroup() %>%
+  # Label each currency against the dollar
+  mutate(valuation = case_when(
+    USD_raw >  0.10 ~ "Overvalued (>10%)",
+    USD_raw < -0.10 ~ "Undervalued (>10%)",
+    .default = "Within 10%"))
+
+# Use summarize() to create one row per country: total and yearly growth
+country_summary <- bigmac %>%
+  group_by(iso_a3, name, region, currency_code) %>%
+  summarize(
+    price_multiple = last(local_price) / first(local_price),
+    years    = as.numeric(last(date) - first(date)) / 365.25,
+    cagr_pct = round(100 * (price_multiple^(1 / years) - 1), 1),
+    .groups = "drop")
+```
+:::
+::: {.column width="38%"}
+::: small-text
+1. **Price and exchange-rate indices.** Within each country, every price is divided by its first price, so every country starts at 1 (for example, a 3 means the local price has tripled).
+2. **Valuation label.** The raw index is turned into three groups with a 10% band, used for the table filter and the map summary.
+3. **Country summary.** Set `price_multiple` as the total growth; then `cagr_pct` converts it to an average yearly rate, like previously mentioned the yearly growth rate is ultimately used to compare prices across countries.
+:::
+:::
+::::
+
+## Load
+
+```{.r}
+out_dir <- file.path("app", "data")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+write_csv(bigmac,          file.path(out_dir, "bigmac_clean.csv"))
+write_csv(country_summary, file.path(out_dir, "bigmac_country_summary.csv"))
+write_json(bigmac,         file.path(out_dir, "bigmac_clean.json"))
+```
+
+**Outputs**
+
+- `bigmac_clean.csv`: one row per country and release
+- `bigmac_country_summary.csv`: one row per country
+- `bigmac_clean.json`: same data for web use
+
+## Visualizations: the dashboard
+
+| Page | What it shows | Inputs |
+|---|---|---|
+| **Overview** | World map of the raw index | Base currency, release date slider |
+| **Data Explorer** | Every country and release in a searchable table | Country search, date range, regions |
+| **Results** | Burger inflation, valuation today, PPP, and price growth table | Countries to compare, base currency, valuation measure, Argentina toggle |
+| **About the Project** | Question, data, key terms, limitations | |
+
+::: takeaway
+Live dashboard: [`r dashboard_url`](`r dashboard_url`)
+:::
+
+## Burger inflation: the same Big Mac burger, very different paths
+
+```{r inflation-lines}
+pick <- c("BRA", "ZAF", "MEX", "USA", "CHN", "EUZ", "JPN", "CHE")
+d <- bigmac %>% filter(iso_a3 %in% pick)
+ends <- d %>% group_by(name) %>% slice_max(date, n = 1)
+ggplot(d, aes(date, local_price_index, colour = name)) +
+  geom_line(linewidth = 1) +
+  geom_text_repel(data = ends, aes(label = name), hjust = 0, nudge_x = 200, direction = "y",
+                  segment.colour = NA, size = 4.6, show.legend = FALSE) +
+  scale_y_log10(breaks = c(1, 2, 4, 8)) +
+  scale_x_date(expand = expansion(mult = c(0.01, 0.16))) +
+  scale_colour_manual(values = c("Brazil" = mc_red, "South Africa" = "#E8833A", "Mexico" = "#C9A227",
+                                 "United States" = mc_dark, "China" = "#7A7A7A", "Euro area" = "#5B8DB8",
+                                 "Japan" = mc_blue, "Switzerland" = "#1B4F72")) +
+  labs(x = NULL, y = "Local price (2000 = 1, log scale)") +
+  theme(legend.position = "none")
+```
+
+::: takeaway
+Since 2000 a Big Mac costs **8.1 times** as much in Brazil but only **1.24 times** as much in Switzerland. The US sits in the middle at **2.78 times**. I left out Argentina (3480 times) to keep the scale more readable.
+:::
+
+## Yearly growth
+
+```{r growth-bars}
+#| fig-height: 5.1
+g <- summary_tbl %>%
+  filter(year(first_date) == 2000, iso_a3 != "ARG") %>%
+  mutate(name = fct_reorder(name, cagr_pct),
+         fill = if_else(iso_a3 == "USA", mc_red, mc_grey))
+ggplot(g, aes(cagr_pct, name, fill = fill)) +
+  geom_col(width = 0.75) +
+  geom_text(aes(label = sprintf("%.1f%%", cagr_pct)), hjust = -0.15, size = 3.6) +
+  scale_fill_identity() +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(x = "Average yearly rise in the local Big Mac price, 2000–2026 (%)", y = NULL) +
+  theme(axis.text.y = element_text(size = 11), panel.grid.major.y = element_blank())
+```
+
+[27 countries observed since 2000 (Argentina, at 36.4% a year, is left out). The US is in red at 4.0% a year.]{.small-text}
+
+## Valuation today: most currencies are undervalued compared to the US dollar
+
+```{r valuation-bars}
+#| fig-height: 3.9
+v <- latest %>%
+  filter(iso_a3 %in% c("CHE", "NOR", "GBR", "EUZ", "CAN", "AUS", "BRA", "MEX", "KOR", "CHN", "JPN", "ZAF", "IND", "IDN")) %>%
+  mutate(value = 100 * USD_raw, name = fct_reorder(name, value),
+         fill = if_else(value > 0, mc_red, mc_blue))
+ggplot(v, aes(value, name, fill = fill)) +
+  geom_col(width = 0.7) +
+  geom_vline(xintercept = 0, colour = mc_dark) +
+  geom_text(aes(label = sprintf("%+.0f%%", value), hjust = if_else(value > 0, -0.15, 1.15)), size = 4) +
+  scale_fill_identity() +
+  scale_x_continuous(limits = c(-75, 60)) +
+  labs(x = "Raw index against the US dollar, July 2026 (%)", y = NULL) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+```{r under-count}
+under_usd <- latest %>% filter(iso_a3 != "USA") %>% summarize(k = sum(USD_raw < -0.10), n = n())
+```
+
+::: takeaway
+In July 2026, **`r under_usd$k` of `r under_usd$n`** currencies are undervalued against the dollar by more than 10%. Switzerland's Big Mac costs $9.04; Indonesia's costs $2.38.
+:::
+
+## What if we change the base currency?
+
+```{r base-table}
+base_country <- c(USD = "USA", EUR = "EUZ", GBP = "GBR", JPY = "JPN", CNY = "CHN")
+base_tbl <- map_dfr(names(base_country), function(b) {
+  x <- latest %>% filter(iso_a3 != base_country[[b]]) %>% pull(paste0(b, "_raw"))
+  tibble(`Base currency` = b, `Undervalued by >10%` = sum(x < -0.10, na.rm = TRUE),
+         `Overvalued by >10%` = sum(x > 0.10, na.rm = TRUE))
+})
+rank_cor <- latest %>% select(USD_raw, EUR_raw, GBP_raw, JPY_raw, CNY_raw) %>% drop_na() %>%
+  cor(method = "spearman") %>% min()
+```
+
+:::: {.columns}
+::: {.column width="48%"}
+```{r}
+knitr::kable(base_tbl, align = "lcc")
+```
+:::
+::: {.column width="52%"}
+- Against the **yen**, only 4 currencies are undervalued
+- Against the **euro** or **pound**, 43 currencies are undervalued
+- Since the raw index is a distance from the base country, when you toggle and choose a different base is essentially choosing another zero line; the order of countries stays the same (rank correlation = `r round(rank_cor, 2)`)
+:::
+::::
+
+## Purchasing power parity: one country changes the verdict
+
+```{r ppp}
+ppp <- bigmac %>%
+  group_by(iso_a3, name) %>%
+  filter(min(date) == min(dates), max(date) == latest_date) %>%
+  summarize(burger_infl = log(last(local_price) / first(local_price)),
+            fx_change   = log(last(dollar_ex) / first(dollar_ex)), .groups = "drop")
+us <- ppp$burger_infl[ppp$iso_a3 == "USA"]
+ppp <- ppp %>% filter(iso_a3 != "USA") %>% mutate(rel_infl = burger_infl - us)
+
+fit_label <- function(df) {
+  f <- lm(fx_change ~ rel_infl, data = df)
+  sprintf("%d countries: slope = %.2f, R² = %.2f", nrow(df), coef(f)[2], summary(f)$r.squared)
+}
+both <- bind_rows(ppp %>% filter(iso_a3 != "ARG") %>% mutate(panel = fit_label(ppp %>% filter(iso_a3 != "ARG"))),
+                  ppp %>% mutate(panel = fit_label(ppp)))
+ggplot(both, aes(rel_infl, fx_change)) +
+  geom_abline(slope = 1, intercept = 0, colour = mc_grey, linetype = "dashed") +
+  geom_smooth(method = "lm", se = FALSE, colour = mc_red, linewidth = 1) +
+  geom_point(colour = mc_dark, size = 2.4) +
+  facet_wrap(~panel, scales = "free") +
+  labs(x = "Burger inflation relative to the US, 2000–2026 (log)",
+       y = "Currency depreciation vs USD (log)") +
+  theme(strip.text = element_text(face = "bold", size = 14))
+```
+
+::: takeaway
+Relative PPP predicts a slope of 1 (grey dashed line). With Argentina the fit looks perfect (**0.97**); without it, the slope falls to **0.60** and R² to **0.42**. Exchange rates only partly offset inflation.
+:::
+
+## Conclusions
+
+:::: {.columns .conclusions}
+::: {.column width="36%"}
+### Implications
+
+- **Inflation is local.** The same burger rose 1.24 times in Switzerland and 8.1 times in Brazil.
+- **Undervalued depends on the base currency.** To a large extent the statement of overvalue or undervalue depends on the base currencies; take USD as an example, most currencies are undervalued against USD.
+- **PPP holds only in extreme cases.** Among the dataset, Argentina is an outlier: without it, currencies moved only about 60% as much as inflation predicts.
+:::
+::: {.column width="38%"}
+### Recommendations
+
+- **Treat "undervalued" as a starting point, not a forecast.** The yen has been undervalued by more than 10% against the dollar since 2013 and sits at −50% today; cheap currencies can stay cheap for years.
+- **Use the GDP-adjusted index when comparing rich and poor countries.** Lower wages make burgers cheaper in poorer countries: China moves from −37% (raw) to −24% (GDP-adjusted).
+- **Check whether one country drives a pattern.** Adding Argentina alone lifts the PPP slope from 0.60 to 0.97, so compare results with and without extreme cases.
+:::
+::: {.column width="26%"}
+### Future work
+
+- Add an official price index (**CPI**) to test how well burger inflation tracks overall inflation.
+- Repeat the PPP test over **shorter windows** (for example, 5 years) to see when exchange rates adjust faster.
+:::
+::::
+
+## Thank you
+
+:::: {.columns}
+::: {.column width="50%"}
+**Dashboard**
+
+[Big Mac Index on Posit Connect Cloud](`r dashboard_url`)
+
+**Code and data**
+
+[`r sub("https://", "", repo_url)`](`r repo_url`)
+:::
+::: {.column width="50%"}
+**Data source**
+
+The Economist, Big Mac Index (MIT licence)
+
+[Not affiliated with McDonald's.]{.small-text}
+:::
+::::
