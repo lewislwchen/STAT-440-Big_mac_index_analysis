@@ -3358,9 +3358,6 @@
     }
   },
   "files": {
-    ".RData": {
-      "checksum": "02040cb9c347293006a178435a533d72"
-    },
     "app.R": {
       "checksum": "15ee77a63229e0cc47daa08d640045ac"
     },
